@@ -1,0 +1,17 @@
+name = "lite-proxy"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# 合言葉で保護したいときは、Cloudflareのダッシュボードで
+# 「設定 → 変数とシークレット」に ACCESS_KEY を追加してね（ここには書かない！）
+#
+# 検索エンジンを変えたいとき（任意）:
+# [vars]
+# SEARCH_URL = "https://search.brave.com/search?q="
+
+# ブラウザに埋め込むスクリプトは、ビルドで加工されないようテキストとして読み込む
+[[rules]]
+type = "Text"
+globs = ["**/*.client.js"]
+fallthrough = false
