@@ -80,8 +80,7 @@ export function errorPage(title, detail, status = 502) {
 }
 
 // プロキシ中のページ右下に出る小さなバー（JS不要・Shadow DOMでサイトのCSSから隔離）
-export function toolbar(targetHref, mode) {
-  const other = mode === 'p' ? 's' : 'p';
+export function toolbar(targetHref, mode, otherHref) {
   let host = targetHref;
   try { host = new URL(targetHref).host; } catch {}
   return `<lite-proxy-bar><template shadowrootmode="open"><style>
@@ -101,6 +100,6 @@ a{color:var(--ac);text-decoration:none}
 </style><details><summary>${mode === 'p' ? '🕶' : '🛡'} 匿名ビュー</summary><div class="b">
 <div class="h" title="${esc(targetHref)}">表示中: ${esc(host)}</div>
 <form action="/_/go" method="get" target="_top" accept-charset="utf-8"><input name="url" value="${esc(targetHref)}" aria-label="URL"><input type="hidden" name="mode" value="${mode}"><button>移動</button></form>
-<div class="r"><a href="/${other}/${esc(targetHref)}" target="_top">${mode === 'p' ? '🛡 セーフモードで開く' : '⚡ 標準モードで開く'}</a><a href="/_/" target="_top">🏠 ホーム</a></div>
+<div class="r"><a href="${esc(otherHref)}" target="_top">${mode === 'p' ? '🛡 セーフモードで開く' : '⚡ 標準モードで開く'}</a><a href="/_/" target="_top">🏠 ホーム</a></div>
 </div></details></template></lite-proxy-bar>`;
 }

@@ -1,10 +1,11 @@
 // Lite Proxy — Cloudflare Workers で動く、軽量なリンク書き換え型Webプロキシ
 //
-// URLの形:
-//   /p/https://example.com/path   … 標準モード（JSあり・互換性重視）
-//   /s/https://example.com/path   … セーフモード（JS・Cookie完全ブロック）
-//   /_/                            … ホーム
-//   /_/go?url=...&mode=p|s         … 入力欄からの移動・検索
+// URLの形（Startpage の匿名ビューのように、見ているサイトがURLからわからない）:
+//   /p/<トークン>/<トークン>       … 標準モード（JSあり・互換性重視）
+//   /s/<トークン>/<トークン>       … セーフモード（JS・Cookie完全ブロック）
+//   /p/https://example.com/path    … 直接入力用。開くと自動でトークン形式に置き換わる
+//   /_/                             … ホーム
+//   /_/go?url=...&mode=p|s          … 入力欄からの移動・検索
 
 import CLIENT_SRC from './inject.client.js';
 
@@ -20,6 +21,7 @@ function asciiHtml(s) {
   return s.replace(/[^\x00-\x7f]/gu, (c) => `&#${c.codePointAt(0)};`);
 }
 import { homePage, loginPage, errorPage, toolbar } from './pages.js';
+import { obf, deobf, decodeOrigin, encodeTarget, originOf } from './urlcodec.js';
 
 const SEARCH_URL_DEFAULT = 'https://lite.duckduckgo.com/lite/?q=';
 
@@ -76,18 +78,24 @@ async function handle(request, env) {
   if (path === '/_/go') return go(url, env);
 
   // ---- プロキシ本体 ----
-  const parsed = parseProxyPath(url);
+  const ref = refererInfo(request, url);
+  const parsed = parseProxyPath(url, ref && ref.target);
   if (parsed) {
     if (parsed.error) return errorPage('URLが読めなかった', parsed.error, 400);
     if (parsed.redirect) return Response.redirect(new URL(parsed.redirect, url.origin).href, 302);
-    return proxy(request, url, parsed.mode, parsed.target, env);
+    // ページを開くときは、アドレスバーが必ずトークン形式になるようにする
+    // （URL直打ち・GETフォームの送信・相対リンクなどで素のURLが混ざった場合）
+    if (!parsed.isCanonical && request.method === 'GET' && isDocumentRequest(request)) {
+      return new Response(null, { status: 302, headers: { location: parsed.canonical, 'cache-control': 'no-store' } });
+    }
+    return proxy(request, url, parsed.mode, parsed.target, env, ref);
   }
 
   // ---- それ以外のパス：直前のページ（Referer）から元サイトを推測して付け替え ----
-  // 例：JSが "/api/data" を叩いた → /p/https://元サイト/api/data へ転送
-  const guessed = guessFromReferer(request, url);
-  if (guessed) {
-    return new Response(null, { status: 307, headers: { location: `/${guessed.mode}/${guessed.target.href}` } });
+  // 例：JSが "/api/data" を叩いた → /p/<元サイト>/<api/data> へ転送
+  if (ref) {
+    const t = new URL(url.pathname + url.search, ref.target.origin);
+    return new Response(null, { status: 307, headers: { location: `/${ref.mode}/${encodeTarget(t)}` } });
   }
 
   if (path === '/') return html(homePage());
@@ -98,38 +106,70 @@ async function handle(request, env) {
 
 // ================= ルーティング補助 =================
 
-function parseProxyPath(url) {
+function parseProxyPath(url, refTarget = null) {
   const m = url.pathname.match(/^\/([ps])\/(.*)$/s);
   if (!m) return null;
   const mode = m[1];
-  let rest = m[2];
+  const rest = m[2];
   if (!rest) return { redirect: '/_/' };
-  // 「https:/example.com」のようにスラッシュが潰れていても復元
-  rest = rest.replace(/^(https?|wss?):\/*/i, (_, s) => s.toLowerCase() + '://');
-  if (!/^(https?|wss?):\/\//.test(rest)) {
-    // /p/example.com のようなスキーム省略
-    if (/^[\w.-]+\.[a-z]{2,}(?::\d+)?(\/|$)/i.test(rest)) return { redirect: `/${mode}/https://${rest}${url.search}` };
-    return { error: `対応していないURLだよ: ${rest}` };
-  }
+
   let target;
   try {
-    target = new URL(rest + url.search);
+    const slash = rest.indexOf('/');
+    const first = slash < 0 ? rest : rest.slice(0, slash);
+    const tail = slash < 0 ? '' : rest.slice(slash + 1);
+    const origin = decodeOrigin(first);
+    const plain = rest.replace(/^(https?|wss?):\/*/i, (_, sc) => sc.toLowerCase() + '://');
+
+    if (origin) {
+      // トークン形式: /p/<オリジン>/<パス+クエリ>
+      const pathQuery = tail && !tail.includes('/') ? deobf(tail) : null;
+      if (pathQuery && pathQuery[0] === '/') {
+        target = new URL(origin + pathQuery);
+        // GETフォームの送信などで付いた素のクエリは、元のクエリを置き換える（ブラウザと同じ動き）
+        if (url.search) target.search = url.search;
+      } else if (!tail) {
+        target = new URL(origin + '/' + url.search);
+      } else {
+        // ブラウザが相対URLを解決した結果（例: /p/<オリジン>/img/a.png）→ 直前のページを基準に解決
+        const base = refTarget && originOf(refTarget) === origin ? refTarget : new URL(origin + '/');
+        target = new URL(tail + url.search, base);
+      }
+    } else if (/^(https?|wss?):\/\//.test(plain)) {
+      // 直接入力された素のURL: /p/https://example.com/...
+      target = new URL(plain + url.search);
+    } else if (refTarget) {
+      // 相対URLの「../」でオリジン部分までさかのぼった場合など
+      target = new URL(rest + url.search, refTarget);
+    } else if (/^[\w.-]+\.[a-z]{2,}(?::\d+)?(\/|$)/i.test(rest)) {
+      // /p/example.com のようなスキーム省略
+      return { redirect: `/${mode}/${encodeTarget(new URL('https://' + rest + url.search))}` };
+    } else {
+      return { error: '対応していないURLだよ' };
+    }
   } catch {
-    return { error: rest };
+    return { error: 'URLの形がおかしいみたい' };
   }
+
   if (isBlockedHost(target.hostname, url.hostname)) return { error: `このホストには接続できないよ: ${target.hostname}` };
-  return { mode, target };
+  const canonical = `/${mode}/${encodeTarget(target)}`;
+  return { mode, target, canonical, isCanonical: canonical === url.pathname + url.search };
 }
 
-function guessFromReferer(request, url) {
+// 直前のページ（Referer）がプロキシ中のページなら、そのモードと元URLを返す
+function refererInfo(request, url) {
   const ref = request.headers.get('referer');
   if (!ref) return null;
   let r;
   try { r = new URL(ref); } catch { return null; }
   if (r.origin !== url.origin) return null;
   const p = parseProxyPath(r);
-  if (!p || !p.target) return null;
-  return { mode: p.mode, target: new URL(url.pathname + url.search, p.target.origin) };
+  return p && p.target ? { mode: p.mode, target: p.target } : null;
+}
+
+function isDocumentRequest(request) {
+  const dest = request.headers.get('sec-fetch-dest');
+  return !dest || dest === 'document';
 }
 
 function isBlockedHost(host, selfHost) {
@@ -156,11 +196,11 @@ function go(url, env) {
   else if (/^[^\s/]+\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(q)) target = 'https://' + q;
   else target = (env.SEARCH_URL || SEARCH_URL_DEFAULT) + encodeURIComponent(q);
   try {
-    target = new URL(target).href;
+    target = new URL(target);
   } catch {
     return html(homePage({ error: 'URLの形がおかしいみたい…' }), 400);
   }
-  return Response.redirect(`${url.origin}/${mode}/${target}`, 302);
+  return Response.redirect(`${url.origin}/${mode}/${encodeTarget(target)}`, 302);
 }
 
 // ================= 合言葉 =================
@@ -196,7 +236,7 @@ async function login(request, env) {
 
 // ================= プロキシ本体 =================
 
-async function proxy(request, url, mode, target, env) {
+async function proxy(request, url, mode, target, env, ref) {
   const safe = mode === 's';
   const prefix = `/${mode}/`;
 
@@ -205,7 +245,7 @@ async function proxy(request, url, mode, target, env) {
     if (safe) return new Response('WebSocket is disabled in safe mode', { status: 403 });
     const t = new URL(target.href);
     t.protocol = t.protocol === 'ws:' ? 'http:' : 'https:';
-    return fetch(t.href, { headers: buildRequestHeaders(request, url, target, safe) });
+    return fetch(t.href, { headers: buildRequestHeaders(request, target, safe, ref) });
   }
   if (target.protocol === 'ws:' || target.protocol === 'wss:') {
     return errorPage('WebSocketのURLだよ', target.href, 400);
@@ -215,7 +255,7 @@ async function proxy(request, url, mode, target, env) {
 
   const init = {
     method: request.method,
-    headers: buildRequestHeaders(request, url, target, safe),
+    headers: buildRequestHeaders(request, target, safe, ref),
     redirect: 'manual',
   };
   if (!['GET', 'HEAD'].includes(request.method)) init.body = request.body;
@@ -238,7 +278,7 @@ async function proxy(request, url, mode, target, env) {
   const refresh = resp.headers.get('refresh');
   if (refresh) headers.set('refresh', rewriteRefresh(refresh, target, prefix, safe));
 
-  // Cookie：ドメインを外し、パスを「/p/https://サイト/」に閉じ込めてサイト間で混ざらないようにする
+  // Cookie：ドメインを外し、パスを「/p/<サイトのトークン>/」に閉じ込めてサイト間で混ざらないようにする
   if (!safe) {
     const cookies = typeof resp.headers.getSetCookie === 'function' ? resp.headers.getSetCookie() : [];
     for (const c of cookies) headers.append('set-cookie', rewriteSetCookie(c, target, prefix));
@@ -269,7 +309,7 @@ async function proxy(request, url, mode, target, env) {
   return new Response(noBody ? null : resp.body, { status: resp.status, statusText: resp.statusText, headers });
 }
 
-function buildRequestHeaders(request, url, target, safe) {
+function buildRequestHeaders(request, target, safe, ref) {
   const h = new Headers();
   for (const [k, v] of request.headers) {
     const l = k.toLowerCase();
@@ -278,17 +318,7 @@ function buildRequestHeaders(request, url, target, safe) {
   }
 
   // Referer / Origin を「元サイト上のURL」に戻す（ホットリンク対策やCSRFチェック対策）
-  let pageUrl = null;
-  const ref = request.headers.get('referer');
-  if (ref) {
-    try {
-      const r = new URL(ref);
-      if (r.origin === url.origin) {
-        const p = parseProxyPath(r);
-        if (p && p.target) pageUrl = p.target;
-      }
-    } catch {}
-  }
+  const pageUrl = ref ? ref.target : null;
   if (pageUrl) h.set('referer', safe ? pageUrl.origin + '/' : pageUrl.href);
   if (request.headers.has('origin')) h.set('origin', (pageUrl || target).origin);
 
@@ -327,7 +357,7 @@ function rewriteUrl(raw, base, prefix, safe) {
   if (SKIP_SCHEME.test(s)) return raw;
   let u;
   try { u = new URL(s, base); } catch { return raw; }
-  if (u.protocol === 'http:' || u.protocol === 'https:') return prefix + u.href;
+  if (u.protocol === 'http:' || u.protocol === 'https:') return prefix + encodeTarget(u) + u.hash;
   return raw;
 }
 
@@ -364,25 +394,19 @@ function rewriteRefresh(v, base, prefix, safe) {
     (m, head, q, u) => head + q + rewriteUrl(u, base, prefix, safe) + q);
 }
 
+// サイトのCookieは「/p/<サイトのトークン>/」以下だけで有効にする
+// （URLのパスがトークン化されているので、元のPathではなくサイト単位で分ける）
 function rewriteSetCookie(c, target, prefix) {
-  const origin = target.origin;
-  let hasPath = false;
+  const path = `${prefix}${obf(originOf(target))}/`;
   const parts = c.split(';').map((p) => p.trim()).filter(Boolean);
   const out = [];
   parts.forEach((p, i) => {
     if (i === 0) { out.push(p.replace(/^__Host-/, '__PxH-')); return; }
     const k = p.split('=')[0].trim().toLowerCase();
-    if (k === 'domain') return;
-    if (k === 'path') {
-      hasPath = true;
-      let v = p.slice(p.indexOf('=') + 1).trim();
-      if (!v.startsWith('/')) v = '/';
-      out.push(`Path=${prefix}${origin}${v}`);
-      return;
-    }
+    if (k === 'domain' || k === 'path') return;
     out.push(p);
   });
-  if (!hasPath) out.push(`Path=${prefix}${origin}/`);
+  out.push(`Path=${path}`);
   return out.join('; ');
 }
 
@@ -402,7 +426,9 @@ function rewriteHtml(response, ctx) {
     element(el) {
       if (injected || safe) return;
       injected = true;
-      el.prepend(`<script>${CLIENT_JS}</script>`, { html: true });
+      // ページの元URLをスクリプトに渡す（JSONなのでASCIIのみ・</script> も出ない）
+      const t = JSON.stringify(ctx.target.href).replace(/</g, '\\u003c');
+      el.prepend(`<script>window.__lpT=${t};${CLIENT_JS}</script>`, { html: true });
     },
   };
 
@@ -457,7 +483,8 @@ function rewriteHtml(response, ctx) {
   if (ctx.isTop) {
     rw = rw.onDocument({
       end(end) {
-        end.append(asciiHtml(toolbar(ctx.target.href, ctx.mode)), { html: true });
+        const otherMode = ctx.mode === 'p' ? 's' : 'p';
+        end.append(asciiHtml(toolbar(ctx.target.href, ctx.mode, `/${otherMode}/${encodeTarget(ctx.target)}`)), { html: true });
       },
     });
   }

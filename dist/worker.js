@@ -2,7 +2,7 @@
 
 
 // src/inject.client.js
-var inject_client_default = "// \u30D6\u30E9\u30A6\u30B6\u5074\u3067\u52D5\u304F\u5C0F\u3055\u306A\u30D1\u30C3\u30C1\u30B9\u30AF\u30EA\u30D7\u30C8\uFF08\u6A19\u6E96\u30E2\u30FC\u30C9\u306E\u307F\u6CE8\u5165\uFF09\n// JS\u3067\u52D5\u7684\u306B\u4F5C\u3089\u308C\u308BURL\uFF08fetch / XHR / img.src / pushState \u306A\u3069\uFF09\u3092\u30D7\u30ED\u30AD\u30B7\u7D4C\u7531\u306B\u66F8\u304D\u63DB\u3048\u308B\u3002\n// \u203B wrangler.toml \u306E [[rules]] \u3067\u30C6\u30AD\u30B9\u30C8\u3068\u3057\u3066\u8AAD\u307F\u8FBC\u307F\u3001\u305D\u306E\u307E\u307E <script> \u306B\u57CB\u3081\u8FBC\u3080\u3002\n(function () {\n  if (window.__liteProxy) return;\n  window.__liteProxy = true;\n\n  var ORIGIN = location.origin;\n  var MODE = (location.pathname.match(/^\\/([ps])\\//) || [, 'p'])[1];\n  var PFX = '/' + MODE + '/';\n  var SKIP = /^(data|blob|javascript|about|mailto|tel|sms|intent|chrome|chrome-extension|moz-extension|file):/i;\n\n  function unwrap(u) {\n    var x;\n    try { x = new URL(u, location.href); } catch (e) { return null; }\n    if (x.origin !== ORIGIN) return null;\n    var m = x.pathname.match(/^\\/[ps]\\/(.*)$/);\n    if (!m) return null;\n    return m[1].replace(/^(https?|wss?):\\/+/i, function (_, s) { return s.toLowerCase() + '://'; }) + x.search + x.hash;\n  }\n  var INITIAL = unwrap(location.href);\n  function targetBase() { return unwrap(document.baseURI) || unwrap(location.href) || INITIAL; }\n\n  // \u4EFB\u610F\u306EURL \u2192 \u30D7\u30ED\u30AD\u30B7\u7D4C\u7531URL\n  function toAbs(u) {\n    if (u == null) return null;\n    var s = (u instanceof URL ? u.href : String(u)).trim();\n    if (!s || s.charAt(0) === '#' || SKIP.test(s)) return null;\n    var x;\n    try { x = new URL(s, document.baseURI); } catch (e) { return null; }\n    if (x.origin === ORIGIN) {\n      if (/^\\/[ps]\\//.test(x.pathname)) return 'proxied';\n      // \u30D7\u30ED\u30AD\u30B7\u81EA\u8EAB\u306E\u30C9\u30E1\u30A4\u30F3\u3092\u6307\u3057\u3066\u3044\u308B\uFF08\u30EB\u30FC\u30C8\u76F8\u5BFE\u306A\u3069\uFF09\u2192 \u5143\u30B5\u30A4\u30C8\u306E\u30C9\u30E1\u30A4\u30F3\u306B\u4ED8\u3051\u66FF\u3048\n      var tb = targetBase();\n      if (!tb) return null;\n      try { x = new URL(x.pathname + x.search + x.hash, new URL(tb).origin); } catch (e) { return null; }\n    }\n    return x;\n  }\n  function wrap(u) {\n    var x = toAbs(u);\n    if (!x || x === 'proxied') return u;\n    if (x.protocol === 'http:' || x.protocol === 'https:') return ORIGIN + PFX + x.href;\n    return u;\n  }\n  function wrapWs(u) {\n    var s = String(u);\n    var x;\n    try { x = new URL(s, targetBase()); } catch (e) { return u; }\n    if (x.origin === ORIGIN) return u;\n    if (x.protocol === 'http:') x.protocol = 'ws:';\n    if (x.protocol === 'https:') x.protocol = 'wss:';\n    return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + PFX + x.href;\n  }\n  function wrapSrcset(v) {\n    v = String(v);\n    var out = [], i = 0, n = v.length;\n    while (i < n) {\n      while (i < n && /[\\s,]/.test(v[i])) i++;\n      if (i >= n) break;\n      var s = i;\n      while (i < n && !/\\s/.test(v[i])) i++;\n      var url = v.slice(s, i), desc = '';\n      if (/,$/.test(url)) url = url.replace(/,+$/, '');\n      else { var d = i; while (i < n && v[i] !== ',') i++; desc = v.slice(d, i).trim(); }\n      out.push(wrap(url) + (desc ? ' ' + desc : ''));\n    }\n    return out.join(', ');\n  }\n\n  // ---- \u30CD\u30C3\u30C8\u30EF\u30FC\u30AF\u7CFB ----\n  var oFetch = window.fetch;\n  if (oFetch) {\n    window.fetch = function (input, init) {\n      try {\n        if (typeof Request !== 'undefined' && input instanceof Request) {\n          var w = wrap(input.url);\n          if (w !== input.url) input = new Request(w, input);\n        } else {\n          input = wrap(input);\n        }\n      } catch (e) {}\n      return oFetch.call(this, input, init);\n    };\n  }\n  var oOpen = XMLHttpRequest.prototype.open;\n  XMLHttpRequest.prototype.open = function (m, u) {\n    var a = Array.prototype.slice.call(arguments);\n    a[1] = wrap(u);\n    return oOpen.apply(this, a);\n  };\n  var oWinOpen = window.open;\n  window.open = function (u) {\n    var a = Array.prototype.slice.call(arguments);\n    if (u) a[0] = wrap(u);\n    return oWinOpen.apply(this, a);\n  };\n  // \u30C8\u30E9\u30C3\u30AD\u30F3\u30B0\u7528\u306E\u30D3\u30FC\u30B3\u30F3\u306F\u6368\u3066\u308B\n  if (navigator.sendBeacon) navigator.sendBeacon = function () { return true; };\n  // Service Worker \u306F\u30D7\u30ED\u30AD\u30B7\u3068\u76F8\u6027\u304C\u60AA\u3044\u306E\u3067\u7121\u52B9\u5316\n  try {\n    if (navigator.serviceWorker) {\n      navigator.serviceWorker.register = function () { return Promise.reject(new Error('Service Worker is disabled by proxy')); };\n    }\n  } catch (e) {}\n\n  function patchCtor(name, fn) {\n    var O = window[name];\n    if (!O) return;\n    try {\n      var P = function (u, opt) {\n        return arguments.length > 1 ? new O(fn(u), opt) : new O(fn(u));\n      };\n      P.prototype = O.prototype;\n      Object.setPrototypeOf(P, O);\n      window[name] = P;\n    } catch (e) {}\n  }\n  patchCtor('WebSocket', wrapWs);\n  patchCtor('EventSource', wrap);\n  patchCtor('Worker', wrap);\n  patchCtor('SharedWorker', wrap);\n\n  ['pushState', 'replaceState'].forEach(function (k) {\n    var o = history[k];\n    history[k] = function (st, t, u) {\n      if (u != null) u = wrap(u);\n      return o.call(this, st, t, u);\n    };\n  });\n\n  // ---- \u8981\u7D20\u306E\u30D7\u30ED\u30D1\u30C6\u30A3 / \u5C5E\u6027 ----\n  function patchProp(Ctor, prop, fn) {\n    var C = window[Ctor];\n    if (!C) return;\n    var d = Object.getOwnPropertyDescriptor(C.prototype, prop);\n    if (!d || !d.set) return;\n    Object.defineProperty(C.prototype, prop, {\n      configurable: true, enumerable: d.enumerable, get: d.get,\n      set: function (v) { d.set.call(this, fn(v)); }\n    });\n  }\n  ['HTMLAnchorElement', 'HTMLAreaElement', 'HTMLLinkElement', 'HTMLBaseElement'].forEach(function (c) { patchProp(c, 'href', wrap); });\n  ['HTMLImageElement', 'HTMLScriptElement', 'HTMLIFrameElement', 'HTMLEmbedElement', 'HTMLSourceElement',\n    'HTMLMediaElement', 'HTMLInputElement', 'HTMLTrackElement', 'HTMLFrameElement'].forEach(function (c) { patchProp(c, 'src', wrap); });\n  ['HTMLImageElement', 'HTMLSourceElement'].forEach(function (c) { patchProp(c, 'srcset', wrapSrcset); });\n  patchProp('HTMLFormElement', 'action', wrap);\n  patchProp('HTMLButtonElement', 'formAction', wrap);\n  patchProp('HTMLInputElement', 'formAction', wrap);\n  patchProp('HTMLVideoElement', 'poster', wrap);\n  patchProp('HTMLObjectElement', 'data', wrap);\n\n  var URL_ATTRS = { href: wrap, src: wrap, action: wrap, formaction: wrap, poster: wrap, srcset: wrapSrcset, imagesrcset: wrapSrcset };\n  var oSetAttr = Element.prototype.setAttribute;\n  Element.prototype.setAttribute = function (n, v) {\n    var l = String(n).toLowerCase();\n    if (l === 'integrity') return;\n    var f = URL_ATTRS[l];\n    if (f) v = f(v);\n    else if (l === 'data' && this.tagName === 'OBJECT') v = wrap(v);\n    return oSetAttr.call(this, n, v);\n  };\n\n  // innerHTML \u306A\u3069\u3067\u5F8C\u304B\u3089\u8FFD\u52A0\u3055\u308C\u305F\u8981\u7D20\u3082\u66F8\u304D\u63DB\u3048\u308B\n  var SEL = '[href],[src],[srcset],[action],[poster],[formaction]';\n  var ATTR_LIST = ['href', 'src', 'srcset', 'action', 'poster', 'formaction'];\n  function fixEl(el) {\n    for (var i = 0; i < ATTR_LIST.length; i++) {\n      var a = ATTR_LIST[i];\n      var v = el.getAttribute(a);\n      if (v == null) continue;\n      var w = URL_ATTRS[a](v);\n      if (w !== v) oSetAttr.call(el, a, w);\n    }\n    if (el.hasAttribute('integrity')) el.removeAttribute('integrity');\n  }\n  function fix(node) {\n    if (node.nodeType !== 1) return;\n    if (node.hasAttribute) fixEl(node);\n    if (node.firstElementChild && node.querySelectorAll) {\n      var list = node.querySelectorAll(SEL);\n      for (var i = 0; i < list.length; i++) fixEl(list[i]);\n    }\n  }\n  try {\n    new MutationObserver(function (ms) {\n      for (var i = 0; i < ms.length; i++) {\n        var add = ms[i].addedNodes;\n        for (var j = 0; j < add.length; j++) fix(add[j]);\n      }\n    }).observe(document.documentElement, { childList: true, subtree: true });\n  } catch (e) {}\n\n  // ---- Cookie\uFF1A\u30B5\u30A4\u30C8\u3054\u3068\u306B\u30D1\u30B9\u3067\u5206\u96E2 ----\n  try {\n    var cd = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');\n    Object.defineProperty(document, 'cookie', {\n      configurable: true,\n      get: function () { return cd.get.call(document); },\n      set: function (v) {\n        var origin;\n        try { origin = new URL(targetBase()).origin; } catch (e) { return; }\n        v = String(v)\n          .replace(/^\\s*__Host-/i, '__PxH-')\n          .replace(/;\\s*domain=[^;]*/ig, '')\n          .replace(/;\\s*path=([^;]*)/i, function (_, p) {\n            p = p.trim();\n            if (p.charAt(0) !== '/') p = '/';\n            return '; path=' + PFX + origin + p;\n          });\n        cd.set.call(document, v);\n      }\n    });\n  } catch (e) {}\n\n  // ---- postMessage\uFF1A\u9001\u4FE1\u5148origin\u306E\u6307\u5B9A\u3092\u7DE9\u3081\u308B\uFF08\u5168\u90E8\u30D7\u30ED\u30AD\u30B7\u3068\u540C\u4E00\u30AA\u30EA\u30B8\u30F3\u306B\u306A\u308B\u305F\u3081\uFF09----\n  try {\n    var oPM = window.postMessage;\n    window.postMessage = function (msg, target, transfer) {\n      if (typeof target === 'string' && target !== '*' && target !== '/') target = '*';\n      else if (target && typeof target === 'object' && target.targetOrigin && target.targetOrigin !== '/') target.targetOrigin = '*';\n      return transfer === undefined ? oPM.call(window, msg, target) : oPM.call(window, msg, target, transfer);\n    };\n  } catch (e) {}\n})();\n";
+var inject_client_default = "// \u30D6\u30E9\u30A6\u30B6\u5074\u3067\u52D5\u304F\u5C0F\u3055\u306A\u30D1\u30C3\u30C1\u30B9\u30AF\u30EA\u30D7\u30C8\uFF08\u6A19\u6E96\u30E2\u30FC\u30C9\u306E\u307F\u6CE8\u5165\uFF09\n// JS\u3067\u52D5\u7684\u306B\u4F5C\u3089\u308C\u308BURL\uFF08fetch / XHR / img.src / pushState \u306A\u3069\uFF09\u3092\u30D7\u30ED\u30AD\u30B7\u7D4C\u7531\u306B\u66F8\u304D\u63DB\u3048\u308B\u3002\n// \u203B wrangler.toml \u306E [[rules]] \u3067\u30C6\u30AD\u30B9\u30C8\u3068\u3057\u3066\u8AAD\u307F\u8FBC\u307F\u3001\u305D\u306E\u307E\u307E <script> \u306B\u57CB\u3081\u8FBC\u3080\u3002\n(function () {\n  if (window.__liteProxy) return;\n  window.__liteProxy = true;\n\n  var ORIGIN = location.origin;\n  var MODE = (location.pathname.match(/^\\/([ps])\\//) || [, 'p'])[1];\n  var PFX = '/' + MODE + '/';\n  var SKIP = /^(data|blob|javascript|about|mailto|tel|sms|intent|chrome|chrome-extension|moz-extension|file):/i;\n  var INITIAL = window.__lpT;\n  try { delete window.__lpT; } catch (e) {}\n\n  // ---- URL\u306E\u30C8\u30FC\u30AF\u30F3\u5316\uFF08src/urlcodec.js \u3068\u540C\u3058\u51E6\u7406\uFF09----\n  var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';\n  var KEY = 'LiteProxy';\n  function checksum(s) {\n    var h = 7;\n    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;\n    return B64.charAt(h & 63);\n  }\n  function xor(s) {\n    var o = '';\n    for (var i = 0; i < s.length; i++) o += String.fromCharCode(s.charCodeAt(i) ^ (KEY.charCodeAt(i % KEY.length) & 31));\n    return o;\n  }\n  function obf(s) {\n    var t = btoa(xor(s)).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');\n    return t + checksum(t);\n  }\n  function deobf(t) {\n    if (!t || t.length < 2 || /[^A-Za-z0-9_-]/.test(t)) return null;\n    var body = t.slice(0, -1);\n    if (checksum(body) !== t.slice(-1)) return null;\n    var bin;\n    try { bin = atob(body.replace(/-/g, '+').replace(/_/g, '/')); } catch (e) { return null; }\n    var s = xor(bin);\n    return /[^\\x20-\\x7e]/.test(s) ? null : s;\n  }\n  function originOf(x) { return x.protocol + '//' + x.host; }\n  function decodeOrigin(t) {\n    var o = deobf(t);\n    return o && /^(https?|wss?):\\/\\/[^\\/?#\\s]+$/i.test(o) ? o : null;\n  }\n  function encodeTarget(x) { return obf(originOf(x)) + '/' + obf(x.pathname + x.search); }\n\n  // \u30D7\u30ED\u30AD\u30B7\u306EURL \u2192 \u5143\u306EURL\uFF08rel=true \u306A\u3089\u3001\u76F8\u5BFEURL\u304C\u6DF7\u3056\u3063\u305F\u5F62\u3082\u4ECA\u306E\u30DA\u30FC\u30B8\u3092\u57FA\u6E96\u306B\u89E3\u6C7A\u3059\u308B\uFF09\n  function unwrap(u, rel) {\n    var x;\n    try { x = new URL(u, location.href); } catch (e) { return null; }\n    if (x.origin !== ORIGIN) return null;\n    var m = x.pathname.match(/^\\/[ps]\\/(.*)$/);\n    if (!m) return null;\n    var rest = m[1], i = rest.indexOf('/');\n    var first = i < 0 ? rest : rest.slice(0, i), tail = i < 0 ? '' : rest.slice(i + 1);\n    var o = decodeOrigin(first);\n    try {\n      if (o) {\n        var pq = tail && tail.indexOf('/') < 0 ? deobf(tail) : null;\n        if (pq && pq.charAt(0) === '/') {\n          var t = new URL(o + pq);\n          if (x.search) t.search = x.search;\n          return t.href + x.hash;\n        }\n        if (!tail) return new URL(o + '/' + x.search).href + x.hash;\n        if (!rel) return null;\n        var tb = targetBase();\n        var base = tb && originOf(new URL(tb)) === o ? tb : o + '/';\n        return new URL(tail + x.search, base).href + x.hash;\n      }\n      var plain = rest.replace(/^(https?|wss?):\\/*/i, function (_, s) { return s.toLowerCase() + '://'; });\n      if (/^(https?|wss?):\\/\\//.test(plain)) return new URL(plain + x.search).href + x.hash;\n      if (!rel || !targetBase()) return null;\n      return new URL(rest + x.search, targetBase()).href + x.hash;\n    } catch (e) { return null; }\n  }\n  function targetBase() { return unwrap(document.baseURI, false) || unwrap(location.href, false) || INITIAL; }\n\n  // \u4EFB\u610F\u306EURL \u2192 \u5143\u30B5\u30A4\u30C8\u4E0A\u306E\u7D76\u5BFEURL\n  function toAbs(u) {\n    if (u == null) return null;\n    var s = (u instanceof URL ? u.href : String(u)).trim();\n    if (!s || s.charAt(0) === '#' || SKIP.test(s)) return null;\n    var x;\n    try { x = new URL(s, document.baseURI); } catch (e) { return null; }\n    try {\n      if (x.origin === ORIGIN) {\n        if (/^\\/[ps]\\//.test(x.pathname)) {\n          var t = unwrap(x.href, true);\n          return t ? { abs: new URL(t), proxied: x.href } : null;\n        }\n        // \u30D7\u30ED\u30AD\u30B7\u81EA\u8EAB\u306E\u30C9\u30E1\u30A4\u30F3\u3092\u6307\u3057\u3066\u3044\u308B\uFF08\u30EB\u30FC\u30C8\u76F8\u5BFE\u306A\u3069\uFF09\u2192 \u5143\u30B5\u30A4\u30C8\u306E\u30C9\u30E1\u30A4\u30F3\u306B\u4ED8\u3051\u66FF\u3048\n        var tb = targetBase();\n        if (!tb) return null;\n        return { abs: new URL(x.pathname + x.search + x.hash, new URL(tb).origin) };\n      }\n    } catch (e) { return null; }\n    return { abs: x };\n  }\n  // \u4EFB\u610F\u306EURL \u2192 \u30D7\u30ED\u30AD\u30B7\u7D4C\u7531\u306EURL\uFF08\u3059\u3067\u306B\u540C\u3058\u5F62\u306A\u3089\u5143\u306E\u6587\u5B57\u5217\u3092\u305D\u306E\u307E\u307E\u8FD4\u3059\uFF09\n  function wrap(u) {\n    var r = toAbs(u);\n    if (!r) return u;\n    var x = r.abs;\n    if (x.protocol !== 'http:' && x.protocol !== 'https:') return u;\n    var out = ORIGIN + PFX + encodeTarget(x) + x.hash;\n    return out === r.proxied ? u : out;\n  }\n  function wrapWs(u) {\n    var x;\n    try { x = new URL(String(u), targetBase()); } catch (e) { return u; }\n    if (x.origin === ORIGIN) return u;\n    if (x.protocol === 'http:') x.protocol = 'ws:';\n    if (x.protocol === 'https:') x.protocol = 'wss:';\n    return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + PFX + encodeTarget(x);\n  }\n  function wrapSrcset(v) {\n    v = String(v);\n    var out = [], i = 0, n = v.length;\n    while (i < n) {\n      while (i < n && /[\\s,]/.test(v[i])) i++;\n      if (i >= n) break;\n      var s = i;\n      while (i < n && !/\\s/.test(v[i])) i++;\n      var url = v.slice(s, i), desc = '';\n      if (/,$/.test(url)) url = url.replace(/,+$/, '');\n      else { var d = i; while (i < n && v[i] !== ',') i++; desc = v.slice(d, i).trim(); }\n      out.push(wrap(url) + (desc ? ' ' + desc : ''));\n    }\n    return out.join(', ');\n  }\n\n  // ---- \u30CD\u30C3\u30C8\u30EF\u30FC\u30AF\u7CFB ----\n  var oFetch = window.fetch;\n  if (oFetch) {\n    window.fetch = function (input, init) {\n      try {\n        if (typeof Request !== 'undefined' && input instanceof Request) {\n          var w = wrap(input.url);\n          if (w !== input.url) input = new Request(w, input);\n        } else {\n          input = wrap(input);\n        }\n      } catch (e) {}\n      return oFetch.call(this, input, init);\n    };\n  }\n  var oOpen = XMLHttpRequest.prototype.open;\n  XMLHttpRequest.prototype.open = function (m, u) {\n    var a = Array.prototype.slice.call(arguments);\n    a[1] = wrap(u);\n    return oOpen.apply(this, a);\n  };\n  var oWinOpen = window.open;\n  window.open = function (u) {\n    var a = Array.prototype.slice.call(arguments);\n    if (u) a[0] = wrap(u);\n    return oWinOpen.apply(this, a);\n  };\n  // \u30C8\u30E9\u30C3\u30AD\u30F3\u30B0\u7528\u306E\u30D3\u30FC\u30B3\u30F3\u306F\u6368\u3066\u308B\n  if (navigator.sendBeacon) navigator.sendBeacon = function () { return true; };\n  // Service Worker \u306F\u30D7\u30ED\u30AD\u30B7\u3068\u76F8\u6027\u304C\u60AA\u3044\u306E\u3067\u7121\u52B9\u5316\n  try {\n    if (navigator.serviceWorker) {\n      navigator.serviceWorker.register = function () { return Promise.reject(new Error('Service Worker is disabled by proxy')); };\n    }\n  } catch (e) {}\n\n  function patchCtor(name, fn) {\n    var O = window[name];\n    if (!O) return;\n    try {\n      var P = function (u, opt) {\n        return arguments.length > 1 ? new O(fn(u), opt) : new O(fn(u));\n      };\n      P.prototype = O.prototype;\n      Object.setPrototypeOf(P, O);\n      window[name] = P;\n    } catch (e) {}\n  }\n  patchCtor('WebSocket', wrapWs);\n  patchCtor('EventSource', wrap);\n  patchCtor('Worker', wrap);\n  patchCtor('SharedWorker', wrap);\n\n  ['pushState', 'replaceState'].forEach(function (k) {\n    var o = history[k];\n    history[k] = function (st, t, u) {\n      if (u != null) u = wrap(u);\n      return o.call(this, st, t, u);\n    };\n  });\n\n  // ---- \u8981\u7D20\u306E\u30D7\u30ED\u30D1\u30C6\u30A3 / \u5C5E\u6027 ----\n  function patchProp(Ctor, prop, fn) {\n    var C = window[Ctor];\n    if (!C) return;\n    var d = Object.getOwnPropertyDescriptor(C.prototype, prop);\n    if (!d || !d.set) return;\n    Object.defineProperty(C.prototype, prop, {\n      configurable: true, enumerable: d.enumerable, get: d.get,\n      set: function (v) { d.set.call(this, fn(v)); }\n    });\n  }\n  ['HTMLAnchorElement', 'HTMLAreaElement', 'HTMLLinkElement', 'HTMLBaseElement'].forEach(function (c) { patchProp(c, 'href', wrap); });\n  ['HTMLImageElement', 'HTMLScriptElement', 'HTMLIFrameElement', 'HTMLEmbedElement', 'HTMLSourceElement',\n    'HTMLMediaElement', 'HTMLInputElement', 'HTMLTrackElement', 'HTMLFrameElement'].forEach(function (c) { patchProp(c, 'src', wrap); });\n  ['HTMLImageElement', 'HTMLSourceElement'].forEach(function (c) { patchProp(c, 'srcset', wrapSrcset); });\n  patchProp('HTMLFormElement', 'action', wrap);\n  patchProp('HTMLButtonElement', 'formAction', wrap);\n  patchProp('HTMLInputElement', 'formAction', wrap);\n  patchProp('HTMLVideoElement', 'poster', wrap);\n  patchProp('HTMLObjectElement', 'data', wrap);\n\n  var URL_ATTRS = { href: wrap, src: wrap, action: wrap, formaction: wrap, poster: wrap, srcset: wrapSrcset, imagesrcset: wrapSrcset };\n  var oSetAttr = Element.prototype.setAttribute;\n  Element.prototype.setAttribute = function (n, v) {\n    var l = String(n).toLowerCase();\n    if (l === 'integrity') return;\n    var f = URL_ATTRS[l];\n    if (f) v = f(v);\n    else if (l === 'data' && this.tagName === 'OBJECT') v = wrap(v);\n    return oSetAttr.call(this, n, v);\n  };\n\n  // innerHTML \u306A\u3069\u3067\u5F8C\u304B\u3089\u8FFD\u52A0\u3055\u308C\u305F\u8981\u7D20\u3082\u66F8\u304D\u63DB\u3048\u308B\n  var SEL = '[href],[src],[srcset],[action],[poster],[formaction]';\n  var ATTR_LIST = ['href', 'src', 'srcset', 'action', 'poster', 'formaction'];\n  function fixEl(el) {\n    for (var i = 0; i < ATTR_LIST.length; i++) {\n      var a = ATTR_LIST[i];\n      var v = el.getAttribute(a);\n      if (v == null) continue;\n      var w = URL_ATTRS[a](v);\n      if (w !== v) oSetAttr.call(el, a, w);\n    }\n    if (el.hasAttribute('integrity')) el.removeAttribute('integrity');\n  }\n  function fix(node) {\n    if (node.nodeType !== 1) return;\n    if (node.hasAttribute) fixEl(node);\n    if (node.firstElementChild && node.querySelectorAll) {\n      var list = node.querySelectorAll(SEL);\n      for (var i = 0; i < list.length; i++) fixEl(list[i]);\n    }\n  }\n  try {\n    new MutationObserver(function (ms) {\n      for (var i = 0; i < ms.length; i++) {\n        var add = ms[i].addedNodes;\n        for (var j = 0; j < add.length; j++) fix(add[j]);\n      }\n    }).observe(document.documentElement, { childList: true, subtree: true });\n  } catch (e) {}\n\n  // ---- Cookie\uFF1A\u30B5\u30A4\u30C8\u3054\u3068\u306B\u30D1\u30B9\u3067\u5206\u96E2 ----\n  try {\n    var cd = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');\n    Object.defineProperty(document, 'cookie', {\n      configurable: true,\n      get: function () { return cd.get.call(document); },\n      set: function (v) {\n        var path;\n        try { path = PFX + obf(originOf(new URL(targetBase()))) + '/'; } catch (e) { return; }\n        v = String(v)\n          .replace(/^\\s*__Host-/i, '__PxH-')\n          .replace(/;\\s*(domain|path)=[^;]*/ig, '') + '; path=' + path;\n        cd.set.call(document, v);\n      }\n    });\n  } catch (e) {}\n\n  // ---- postMessage\uFF1A\u9001\u4FE1\u5148origin\u306E\u6307\u5B9A\u3092\u7DE9\u3081\u308B\uFF08\u5168\u90E8\u30D7\u30ED\u30AD\u30B7\u3068\u540C\u4E00\u30AA\u30EA\u30B8\u30F3\u306B\u306A\u308B\u305F\u3081\uFF09----\n  try {\n    var oPM = window.postMessage;\n    window.postMessage = function (msg, target, transfer) {\n      if (typeof target === 'string' && target !== '*' && target !== '/') target = '*';\n      else if (target && typeof target === 'object' && target.targetOrigin && target.targetOrigin !== '/') target.targetOrigin = '*';\n      return transfer === undefined ? oPM.call(window, msg, target) : oPM.call(window, msg, target, transfer);\n    };\n  } catch (e) {}\n})();\n";
 
 // src/pages.js
 function esc(s) {
@@ -78,8 +78,7 @@ function errorPage(title, detail, status = 502) {
     headers: { "content-type": "text/html; charset=utf-8", "x-robots-tag": "noindex" }
   });
 }
-function toolbar(targetHref, mode) {
-  const other = mode === "p" ? "s" : "p";
+function toolbar(targetHref, mode, otherHref) {
   let host = targetHref;
   try {
     host = new URL(targetHref).host;
@@ -102,8 +101,49 @@ a{color:var(--ac);text-decoration:none}
 </style><details><summary>${mode === "p" ? "\u{1F576}" : "\u{1F6E1}"} \u533F\u540D\u30D3\u30E5\u30FC</summary><div class="b">
 <div class="h" title="${esc(targetHref)}">\u8868\u793A\u4E2D: ${esc(host)}</div>
 <form action="/_/go" method="get" target="_top" accept-charset="utf-8"><input name="url" value="${esc(targetHref)}" aria-label="URL"><input type="hidden" name="mode" value="${mode}"><button>\u79FB\u52D5</button></form>
-<div class="r"><a href="/${other}/${esc(targetHref)}" target="_top">${mode === "p" ? "\u{1F6E1} \u30BB\u30FC\u30D5\u30E2\u30FC\u30C9\u3067\u958B\u304F" : "\u26A1 \u6A19\u6E96\u30E2\u30FC\u30C9\u3067\u958B\u304F"}</a><a href="/_/" target="_top">\u{1F3E0} \u30DB\u30FC\u30E0</a></div>
+<div class="r"><a href="${esc(otherHref)}" target="_top">${mode === "p" ? "\u{1F6E1} \u30BB\u30FC\u30D5\u30E2\u30FC\u30C9\u3067\u958B\u304F" : "\u26A1 \u6A19\u6E96\u30E2\u30FC\u30C9\u3067\u958B\u304F"}</a><a href="/_/" target="_top">\u{1F3E0} \u30DB\u30FC\u30E0</a></div>
 </div></details></template></lite-proxy-bar>`;
+}
+
+// src/urlcodec.js
+var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+var KEY = "LiteProxy";
+function checksum(s) {
+  let h = 7;
+  for (let i = 0; i < s.length; i++) h = h * 31 + s.charCodeAt(i) >>> 0;
+  return B64[h & 63];
+}
+function xor(s) {
+  let o = "";
+  for (let i = 0; i < s.length; i++) o += String.fromCharCode(s.charCodeAt(i) ^ KEY.charCodeAt(i % KEY.length) & 31);
+  return o;
+}
+function obf(s) {
+  const t = btoa(xor(s)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return t + checksum(t);
+}
+function deobf(t) {
+  if (!t || t.length < 2 || /[^A-Za-z0-9_-]/.test(t)) return null;
+  const body = t.slice(0, -1);
+  if (checksum(body) !== t.slice(-1)) return null;
+  let bin;
+  try {
+    bin = atob(body.replace(/-/g, "+").replace(/_/g, "/"));
+  } catch {
+    return null;
+  }
+  const s = xor(bin);
+  return /[^\x20-\x7e]/.test(s) ? null : s;
+}
+function originOf(u) {
+  return u.protocol + "//" + u.host;
+}
+function decodeOrigin(tok) {
+  const o = deobf(tok);
+  return o && /^(https?|wss?):\/\/[^/?#\s]+$/i.test(o) ? o : null;
+}
+function encodeTarget(u) {
+  return obf(originOf(u)) + "/" + obf(u.pathname + u.search);
 }
 
 // src/index.js
@@ -206,42 +246,66 @@ async function handle(request, env) {
   }
   if (path === "/_/" || path === "/_") return html(homePage());
   if (path === "/_/go") return go(url, env);
-  const parsed = parseProxyPath(url);
+  const ref = refererInfo(request, url);
+  const parsed = parseProxyPath(url, ref && ref.target);
   if (parsed) {
     if (parsed.error) return errorPage("URL\u304C\u8AAD\u3081\u306A\u304B\u3063\u305F", parsed.error, 400);
     if (parsed.redirect) return Response.redirect(new URL(parsed.redirect, url.origin).href, 302);
-    return proxy(request, url, parsed.mode, parsed.target, env);
+    if (!parsed.isCanonical && request.method === "GET" && isDocumentRequest(request)) {
+      return new Response(null, { status: 302, headers: { location: parsed.canonical, "cache-control": "no-store" } });
+    }
+    return proxy(request, url, parsed.mode, parsed.target, env, ref);
   }
-  const guessed = guessFromReferer(request, url);
-  if (guessed) {
-    return new Response(null, { status: 307, headers: { location: `/${guessed.mode}/${guessed.target.href}` } });
+  if (ref) {
+    const t = new URL(url.pathname + url.search, ref.target.origin);
+    return new Response(null, { status: 307, headers: { location: `/${ref.mode}/${encodeTarget(t)}` } });
   }
   if (path === "/") return html(homePage());
   if (path === "/robots.txt") return robots();
   if (path === "/favicon.ico") return new Response(null, { status: 204 });
   return errorPage("\u30DA\u30FC\u30B8\u304C\u898B\u3064\u304B\u3089\u306A\u3044", `${path} \u306F\u30D7\u30ED\u30AD\u30B7\u306EURL\u3058\u3083\u306A\u3044\u307F\u305F\u3044\u3002`, 404);
 }
-function parseProxyPath(url) {
+function parseProxyPath(url, refTarget = null) {
   const m = url.pathname.match(/^\/([ps])\/(.*)$/s);
   if (!m) return null;
   const mode = m[1];
-  let rest = m[2];
+  const rest = m[2];
   if (!rest) return { redirect: "/_/" };
-  rest = rest.replace(/^(https?|wss?):\/*/i, (_, s) => s.toLowerCase() + "://");
-  if (!/^(https?|wss?):\/\//.test(rest)) {
-    if (/^[\w.-]+\.[a-z]{2,}(?::\d+)?(\/|$)/i.test(rest)) return { redirect: `/${mode}/https://${rest}${url.search}` };
-    return { error: `\u5BFE\u5FDC\u3057\u3066\u3044\u306A\u3044URL\u3060\u3088: ${rest}` };
-  }
   let target;
   try {
-    target = new URL(rest + url.search);
+    const slash = rest.indexOf("/");
+    const first = slash < 0 ? rest : rest.slice(0, slash);
+    const tail = slash < 0 ? "" : rest.slice(slash + 1);
+    const origin = decodeOrigin(first);
+    const plain = rest.replace(/^(https?|wss?):\/*/i, (_, sc) => sc.toLowerCase() + "://");
+    if (origin) {
+      const pathQuery = tail && !tail.includes("/") ? deobf(tail) : null;
+      if (pathQuery && pathQuery[0] === "/") {
+        target = new URL(origin + pathQuery);
+        if (url.search) target.search = url.search;
+      } else if (!tail) {
+        target = new URL(origin + "/" + url.search);
+      } else {
+        const base = refTarget && originOf(refTarget) === origin ? refTarget : new URL(origin + "/");
+        target = new URL(tail + url.search, base);
+      }
+    } else if (/^(https?|wss?):\/\//.test(plain)) {
+      target = new URL(plain + url.search);
+    } else if (refTarget) {
+      target = new URL(rest + url.search, refTarget);
+    } else if (/^[\w.-]+\.[a-z]{2,}(?::\d+)?(\/|$)/i.test(rest)) {
+      return { redirect: `/${mode}/${encodeTarget(new URL("https://" + rest + url.search))}` };
+    } else {
+      return { error: "\u5BFE\u5FDC\u3057\u3066\u3044\u306A\u3044URL\u3060\u3088" };
+    }
   } catch {
-    return { error: rest };
+    return { error: "URL\u306E\u5F62\u304C\u304A\u304B\u3057\u3044\u307F\u305F\u3044" };
   }
   if (isBlockedHost(target.hostname, url.hostname)) return { error: `\u3053\u306E\u30DB\u30B9\u30C8\u306B\u306F\u63A5\u7D9A\u3067\u304D\u306A\u3044\u3088: ${target.hostname}` };
-  return { mode, target };
+  const canonical = `/${mode}/${encodeTarget(target)}`;
+  return { mode, target, canonical, isCanonical: canonical === url.pathname + url.search };
 }
-function guessFromReferer(request, url) {
+function refererInfo(request, url) {
   const ref = request.headers.get("referer");
   if (!ref) return null;
   let r;
@@ -252,8 +316,11 @@ function guessFromReferer(request, url) {
   }
   if (r.origin !== url.origin) return null;
   const p = parseProxyPath(r);
-  if (!p || !p.target) return null;
-  return { mode: p.mode, target: new URL(url.pathname + url.search, p.target.origin) };
+  return p && p.target ? { mode: p.mode, target: p.target } : null;
+}
+function isDocumentRequest(request) {
+  const dest = request.headers.get("sec-fetch-dest");
+  return !dest || dest === "document";
 }
 function isBlockedHost(host, selfHost) {
   host = host.toLowerCase().replace(/^\[|\]$/g, "");
@@ -277,11 +344,11 @@ function go(url, env) {
   else if (/^[^\s/]+\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(q)) target = "https://" + q;
   else target = (env.SEARCH_URL || SEARCH_URL_DEFAULT) + encodeURIComponent(q);
   try {
-    target = new URL(target).href;
+    target = new URL(target);
   } catch {
     return html(homePage({ error: "URL\u306E\u5F62\u304C\u304A\u304B\u3057\u3044\u307F\u305F\u3044\u2026" }), 400);
   }
-  return Response.redirect(`${url.origin}/${mode}/${target}`, 302);
+  return Response.redirect(`${url.origin}/${mode}/${encodeTarget(target)}`, 302);
 }
 async function sha256(s) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
@@ -311,14 +378,14 @@ async function login(request, env) {
     }
   });
 }
-async function proxy(request, url, mode, target, env) {
+async function proxy(request, url, mode, target, env, ref) {
   const safe = mode === "s";
   const prefix = `/${mode}/`;
   if ((request.headers.get("upgrade") || "").toLowerCase() === "websocket") {
     if (safe) return new Response("WebSocket is disabled in safe mode", { status: 403 });
     const t = new URL(target.href);
     t.protocol = t.protocol === "ws:" ? "http:" : "https:";
-    return fetch(t.href, { headers: buildRequestHeaders(request, url, target, safe) });
+    return fetch(t.href, { headers: buildRequestHeaders(request, target, safe, ref) });
   }
   if (target.protocol === "ws:" || target.protocol === "wss:") {
     return errorPage("WebSocket\u306EURL\u3060\u3088", target.href, 400);
@@ -326,7 +393,7 @@ async function proxy(request, url, mode, target, env) {
   if (isTracker(target.hostname)) return emptyFor(request);
   const init = {
     method: request.method,
-    headers: buildRequestHeaders(request, url, target, safe),
+    headers: buildRequestHeaders(request, target, safe, ref),
     redirect: "manual"
   };
   if (!["GET", "HEAD"].includes(request.method)) init.body = request.body;
@@ -368,25 +435,14 @@ ${err && err.message || err}`, 502);
   }
   return new Response(noBody ? null : resp.body, { status: resp.status, statusText: resp.statusText, headers });
 }
-function buildRequestHeaders(request, url, target, safe) {
+function buildRequestHeaders(request, target, safe, ref) {
   const h = new Headers();
   for (const [k, v] of request.headers) {
     const l = k.toLowerCase();
     if (DROP_REQ.has(l) || l.startsWith("cf-") || l.startsWith("x-forwarded") || l.startsWith("sec-ch-ua-")) continue;
     h.set(k, v);
   }
-  let pageUrl = null;
-  const ref = request.headers.get("referer");
-  if (ref) {
-    try {
-      const r = new URL(ref);
-      if (r.origin === url.origin) {
-        const p = parseProxyPath(r);
-        if (p && p.target) pageUrl = p.target;
-      }
-    } catch {
-    }
-  }
+  const pageUrl = ref ? ref.target : null;
   if (pageUrl) h.set("referer", safe ? pageUrl.origin + "/" : pageUrl.href);
   if (request.headers.has("origin")) h.set("origin", (pageUrl || target).origin);
   if (!safe) {
@@ -420,7 +476,7 @@ function rewriteUrl(raw, base, prefix, safe) {
   } catch {
     return raw;
   }
-  if (u.protocol === "http:" || u.protocol === "https:") return prefix + u.href;
+  if (u.protocol === "http:" || u.protocol === "https:") return prefix + encodeTarget(u) + u.hash;
   return raw;
 }
 function rewriteSrcset(v, base, prefix, safe) {
@@ -454,8 +510,7 @@ function rewriteRefresh(v, base, prefix, safe) {
   );
 }
 function rewriteSetCookie(c, target, prefix) {
-  const origin = target.origin;
-  let hasPath = false;
+  const path = `${prefix}${obf(originOf(target))}/`;
   const parts = c.split(";").map((p) => p.trim()).filter(Boolean);
   const out = [];
   parts.forEach((p, i) => {
@@ -464,17 +519,10 @@ function rewriteSetCookie(c, target, prefix) {
       return;
     }
     const k = p.split("=")[0].trim().toLowerCase();
-    if (k === "domain") return;
-    if (k === "path") {
-      hasPath = true;
-      let v = p.slice(p.indexOf("=") + 1).trim();
-      if (!v.startsWith("/")) v = "/";
-      out.push(`Path=${prefix}${origin}${v}`);
-      return;
-    }
+    if (k === "domain" || k === "path") return;
     out.push(p);
   });
-  if (!hasPath) out.push(`Path=${prefix}${origin}/`);
+  out.push(`Path=${path}`);
   return out.join("; ");
 }
 function rewriteHtml(response, ctx) {
@@ -491,7 +539,8 @@ function rewriteHtml(response, ctx) {
     element(el) {
       if (injected || safe) return;
       injected = true;
-      el.prepend(`<script>${CLIENT_JS}<\/script>`, { html: true });
+      const t = JSON.stringify(ctx.target.href).replace(/</g, "\\u003c");
+      el.prepend(`<script>window.__lpT=${t};${CLIENT_JS}<\/script>`, { html: true });
     }
   };
   let rw = new HTMLRewriter().on("base[href]", {
@@ -538,7 +587,8 @@ function rewriteHtml(response, ctx) {
   if (ctx.isTop) {
     rw = rw.onDocument({
       end(end) {
-        end.append(asciiHtml(toolbar(ctx.target.href, ctx.mode)), { html: true });
+        const otherMode = ctx.mode === "p" ? "s" : "p";
+        end.append(asciiHtml(toolbar(ctx.target.href, ctx.mode, `/${otherMode}/${encodeTarget(ctx.target)}`)), { html: true });
       }
     });
   }

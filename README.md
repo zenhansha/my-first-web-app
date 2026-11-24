@@ -9,6 +9,7 @@ Startpage の「匿名ビュー」みたいに、サイトをプロキシ経由�
 
 | 機能 | 中身 |
 | --- | --- |
+| 🙈 URLを隠す | Startpage と同じように、アドレスバーや履歴には `/p/ZH1gdW.../I3lhdn...` みたいな読めない文字列だけが出る。どのサイトを見てるかURLからはわからないよ |
 | 🔗 リンク書き換え | `href` `src` `srcset` `action` `style` `<style>` CSS内の `url()` `@import`、`<meta refresh>`、リダイレクト先などを全部プロキシ経由に変換 |
 | ⚡ 標準モード `/p/` | 小さなスクリプトを差し込んで、JSが後から作るURL（`fetch` / XHR / `img.src` / `innerHTML` / `pushState` / WebSocket など）もプロキシ経由にする。互換性重視 |
 | 🛡 セーフモード `/s/` | JSを完全に削除＋CSPでブロック、Cookieも送受信しない。Startpageの匿名ビューに近い |
@@ -57,8 +58,11 @@ Startpage の「匿名ビュー」みたいに、サイトをプロキシ経由�
 ## 使い方
 
 - トップページでURLを入力（`example.com` だけでもOK）。URLじゃない言葉を入れると DuckDuckGo で検索
-- URLを直接打つなら：`https://<あなたのworker>/p/https://example.com/`
-- セーフモード：`/p/` を `/s/` に変えるだけ
+- URLを直接打つなら：`https://<あなたのworker>/p/https://example.com/`（開いた瞬間に読めない形に置き換わるよ）
+- セーフモードで直接打つなら：`/p/` を `/s/` に変えるだけ
+
+> 🔐 URLの隠し方は「難読化」だよ。履歴やアドレスバーを人に見られてもわからない、のが目的で、
+> 本格的な暗号ではないので、仕組みを知ってる人なら元に戻せるよ。
 
 検索エンジンを変えたいときは、環境変数 `SEARCH_URL` に `https://search.brave.com/search?q=` などを入れてね。
 
@@ -71,7 +75,7 @@ Cloudflare Workers 無料プラン：**1日10万リクエスト**、1リクエ�
 ## 苦手なこと（軽量方式なので）
 
 - `location.href = "https://別サイト"` のようにJSが**絶対URLで**移動すると、プロキシから外れることがある
-- `location.hostname` を見て動作を変えるサイト、強力なBot対策（Cloudflare Turnstile・reCAPTCHAなど）があるサイト
+- `location.hostname` や `location.search`（URLの `?` 以降）をJSで読んで動くサイト（URLを隠しているため）、強力なBot対策（Cloudflare Turnstile・reCAPTCHAなど）があるサイト
 - Googleログインなど大事なアカウントのログイン（**プロキシ経由でのログインはおすすめしないよ**）
 - YouTube などの重い動画
 
@@ -83,6 +87,7 @@ Cloudflare Workers 無料プラン：**1日10万リクエスト**、1リクエ�
 src/index.js          … Worker本体（ルーティング・ヘッダー処理・HTML/CSS書き換え）
 src/inject.client.js  … 標準モードでページに差し込むスクリプト
 src/pages.js          … ホーム・ログイン・エラー・ツールバーの画面
+src/urlcodec.js       … URLを読めない文字列に変換する処理
 dist/worker.js        … 貼り付け用の1ファイル版（自動生成）
 scripts/build-single.mjs … 1ファイル版を作るスクリプト
 wrangler.toml         … Cloudflare Workers の設定
